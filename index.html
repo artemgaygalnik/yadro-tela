@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ядро Тела + 4 Среды (включая Фуру)</title>
+<style>
+body{font-family:sans-serif;background:#0f172a;color:#f8fafc;margin:10px}
+.tabs{display:flex;gap:4px;margin-bottom:8px;flex-wrap:wrap}
+.tab{flex:1;padding:8px;background:#1e293b;border:1px solid #334155;color:#94a3b8;font-weight:bold;cursor:pointer;border-radius:6px;font-size:12px}
+.tab.active{background:#0ea5e9;color:#0f172a;border-color:#0ea5e9}
+input,select,button{padding:7px;margin:2px 0;background:#1e293b;color:#fff;border:1px solid #475569;border-radius:5px;font-size:13px}
+.btn{background:#10b981;color:#000;font-weight:bold;cursor:pointer;width:100%;padding:10px;margin-top:6px}
+.row{display:flex;gap:4px;flex-wrap:wrap;align-items:center}
+canvas{max-width:100%;background:#1e293b;margin-top:10px;border:1px solid #475569}
+</style>
+</head>
+<body>
+
+<div class="tabs">
+  <button class="tab active" onclick="setEnv('dsp',this)">1. ДСП</button>
+  <button class="tab" onclick="setEnv('pcb',this)">2. Плата</button>
+  <button class="tab" onclick="setEnv('space',this)">3. Склад 3D</button>
+  <button class="tab" onclick="setEnv('fura',this)">4. Фура 20т</button>
+</div>
+
+<div id="envDesc" style="font-size:12px;color:#38bdf8;margin-bottom:6px"></div>
+
+<div class="row">
+  <input id="sw" type="number" style="width:75px" title="Ширина">
+  <input id="sh" type="number" style="width:75px" title="Длина">
+  <input id="sz" type="number" style="width:65px;display:none" title="Высота Z">
+  <input id="maxW" type="number" style="width:80px;display:none" title="Макс. вес (кг)">
+  <input id="kerf" type="number" style="width:55px" title="Зазор/Рез">
+</div>
+
+<div class="row">
+  <input id="nm" placeholder="Тело" style="width:95px">
+  <input id="pw" type="number" placeholder="Ш" style="width:55px">
+  <input id="ph" type="number" placeholder="Д" style="width:55px">
+  <input id="pz" type="number" placeholder="В" style="width:50px;display:none">
+  <input id="pwt" type="number" placeholder="Вес" style="width:55px;display:none">
+  <select id="tp">
+    <option value="|">| Вдоль</option>
+    <option value="_">_ Поперёк</option>
+    <option value="+">+ Любое</option>
+  </select>
+  <input id="qt" type="number" value="4" style="width:45px">
+  <button onclick="add()" style="background:#38bdf8;color:#000;font-weight:bold">+</button>
+</div>
+
+<div id="list" style="font-size:12px;margin:6px 0"></div>
+<button class="btn" onclick="run()">РАССЧИТАТЬ ЗАГРУЗКУ</button>
+<div id="stat" style="margin:8px 0;font-weight:bold;color:#10b981;font-size:13px"></div>
+<div id="out"></div>
+
+<script>
+const ENVS = {
+  dsp: {
+    desc: "Среда ДСП (мм): волокна (| / _), припуск на рез пилы.",
+    sw: 1600, sh: 2400, sz: 1, maxW: 0, kerf: 4, is3d: false, hasW: false,
+    items: [{n:"Фасад",w:450,h:1800,z:1,wt:0,t:"|",q:2},{n:"Цоколь",w:1200,h:120,z:1,wt:0,t:"_",q:2},{n:"Полка",w:500,h:700,z:1,wt:0,t:"+",q:3}]
+  },
+  pcb: {
+    desc: "Среда PCB (мм): панелизация текстолита, зазор фрезы.",
+    sw: 200, sh: 300, sz: 1, maxW: 0, kerf: 2, is3d: false, hasW: false,
+    items: [{n:"Плата БП",w:45,h:80,z:1,wt:0,t:"|",q:6},{n:"Контроллер",w:60,h:60,z:1,wt:0,t:"+",q:4}]
+  },
+  space: {
+    desc: "Среда Склад 3D (см): ярусы по высоте Z без ограничения веса.",
+    sw: 300, sh: 500, sz: 250, maxW: 0, kerf: 0, is3d: true, hasW: false,
+    items: [{n:"Стеллаж",w:80,h:120,z:120,wt:0,t:"|",q:6},{n:"Короб",w:60,h:80,z:80,wt:0,t:"+",q:12}]
+  },
+  fura: {
+    desc: "Среда Еврофура 20т (см / кг): кузов 245×1360×270 см, штабелирование ярусами + контроль тоннажа.",
+    sw: 245, sh: 1360, sz: 270, maxW: 20000, kerf: 0, is3d: true, hasW: true,
+    items: [
+      {n:"Европаллета",w:80,h:120,z:130,wt:650,t:"|",q:24},
+      {n:"Фин.паллета",w:100,h:120,z:130,wt:800,t:"_",q:10},
+      {n:"Длинномер",w:60,h:300,z:90,wt:400,t:"|",q:6}
+    ]
+  }
+};
+
+let cur = 'dsp', items = [];
+const C = ["#0284c7","#059669","#7c3aed","#d97706","#db2777","#2563eb"];
+
+function setEnv(k, btn) {
+  cur = k;
+  document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
+  if(btn) btn.classList.add('active');
+  const e = ENVS[k];
+  envDesc.innerText = e.desc;
+  sw.value = e.sw; sh.value = e.sh; sz.value = e.sz; maxW.value = e.maxW; kerf.value = e.kerf;
+  sz.style.display = pz.style.display = e.is3d ? 'inline-block' : 'none';
+  maxW.style.display = pwt.style.display = e.hasW ? 'inline-block' : 'none';
+  items = JSON.parse(JSON.stringify(e.items));
+  drawList(); run();
+}
+
+const drawList = () => {
+  const e = ENVS[cur];
+  list.innerHTML = items.map((p,i) => `<div>[${p.t}] ${p.n} ${p.w}×${p.h}${e.is3d?'×'+p.z:''} ${e.hasW?'('+p.wt+'кг)':''} — <b>${p.q}шт</b> <b onclick="items.splice(${i},1);drawList()" style="color:#ef4444;cursor:pointer">✕</b></div>`).join("");
+};
+
+const add = () => {
+  items.push({n:nm.value||"Тело", w:+pw.value, h:+ph.value, z:+pz.value||1, wt:+pwt.value||0, t:tp.value, q:+qt.value});
+  drawList();
+};
+
+function run() {
+  let W = +sw.value, H = +sh.value, Z = +sz.value || 1, maxWeight = +maxW.value || Infinity, K = +kerf.value || 0;
+  let e = ENVS[cur], all = [];
+
+  // Формируем тела (в 3D автоматически объединяем в штабели/колонны по высоте Z)
+  items.forEach((p, i) => {
+    let stackMax = e.is3d ? Math.max(1, Math.floor(Z / p.z)) : 1;
+    let rem = p.q;
+    while(rem > 0) {
+      let countInStack = Math.min(rem, stackMax);
+      all.push({
+        n: p.n, w: p.w, h: p.h, z: p.z * countInStack,
+        tiers: countInStack, wt: p.wt * countInStack,
+        t: p.t, c: C[i % C.length]
+      });
+      rem -= countInStack;
+    }
+  });
+
+  all.sort((a,b) => (b.w*b.h) - (a.w*a.h));
+  let sheets = [];
+
+  for(let it of all) {
+    let ok = 0;
+    for(let s of sheets) {
+      if((!e.hasW || s.curW + it.wt <= maxWeight) && putBody(s, it, K)) {
+        s.curW += it.wt; ok = 1; break;
+      }
+    }
+    if(!ok) {
+      let s = {W, H, curW: 0, free:[{x:0,y:0,w:W,h:H}], pl:[]};
+      if(putBody(s, it, K)) { s.curW += it.wt; sheets.push(s); }
+    }
+  }
+
+  out.innerHTML = "";
+  let totalVolEff = 0, totalWeight = 0;
+
+  sheets.forEach((s, idx) => {
+    let usedVol = s.pl.reduce((a,r) => a + r.rw * r.rh * (e.is3d ? r.z : 1), 0);
+    let maxVol = W * H * (e.is3d ? Z : 1);
+    let eff = (usedVol / maxVol) * 100;
+    totalVolEff += eff; totalWeight += s.curW;
+
+    let info = document.createElement("div");
+    info.style = "margin-top:10px;font-size:12px;color:#38bdf8;font-weight:bold";
+    info.innerText = `${cur=='fura'?'Фура':'Лист'} #${idx+1} | Объём/Площадь: ${eff.toFixed(1)}%` + (e.hasW ? ` | Вес: ${s.curW} / ${maxWeight} кг` : "");
+    out.appendChild(info);
+
+    let cv = document.createElement("canvas"), sc = 650 / W;
+    cv.width = 650; cv.height = H * sc;
+    let cx = cv.getContext("2d");
+    cx.strokeStyle = "#334155";
+    for(let x=0; x<cv.width; x+=12) { cx.beginPath(); cx.moveTo(x,0); cx.lineTo(x,cv.height); cx.stroke(); }
+
+    s.pl.forEach(r => {
+      cx.fillStyle = r.c; cx.fillRect(r.x*sc, r.y*sc, r.rw*sc, r.rh*sc);
+      cx.strokeStyle = "#fff"; cx.strokeRect(r.x*sc, r.y*sc, r.rw*sc, r.rh*sc);
+      cx.fillStyle = "#fff"; cx.font = "11px sans-serif";
+      let tInfo = e.is3d && r.tiers > 1 ? ` [x${r.tiers}яр]` : "";
+      cx.fillText(`${r.n}[${r.ax}]${tInfo}`, r.x*sc+3, r.y*sc+13);
+    });
+    out.appendChild(cv);
+  });
+
+  let unitName = cur=='fura' ? "Фур нужно" : (e.is3d ? "Зон нужно" : "Листов нужно");
+  let wText = e.hasW ? ` | Общий вес: ${(totalWeight/1000).toFixed(2)} т` : "";
+  stat.innerText = `${unitName}: ${sheets.length} | Средняя загрузка: ${sheets.length?(totalVolEff/sheets.length).toFixed(1):0}%${wText}`;
+}
+
+function putBody(s, it, K) {
+  let ori = it.t=="|" ? [{w:it.w,h:it.h,ax:"|"}] : it.t=="_" ? [{w:it.h,h:it.w,ax:"_"}] : [{w:it.w,h:it.h,ax:"|"},{w:it.h,h:it.w,ax:"_"}];
+  let best = null, bs = 1e9;
+  for(let f of s.free) for(let o of ori) {
+    let rw = o.w + K, rh = o.h + K;
+    if(f.w >= rw && f.h >= rh) {
+      let m = Math.min(f.w - rw, f.h - rh);
+      if(m < bs) { bs = m; best = {x:f.x, y:f.y, w:rw, h:rh, rw:o.w, rh:o.h, z:it.z, tiers:it.tiers, ax:o.ax, n:it.n, c:it.c}; }
+    }
+  }
+  if(!best) return 0;
+  let nf = [];
+  for(let f of s.free) {
+    if(best.x>=f.x+f.w || best.x+best.w<=f.x || best.y>=f.y+f.h || best.y+best.h<=f.y) { nf.push(f); continue; }
+    if(best.y > f.y) nf.push({x:f.x, y:f.y, w:f.w, h:best.y-f.y});
+    if(best.y+best.h < f.y+f.h) nf.push({x:f.x, y:best.y+best.h, w:f.w, h:f.y+f.h-best.y-best.h});
+    if(best.x > f.x) nf.push({x:f.x, y:f.y, w:best.x-f.x, h:f.h});
+    if(best.x+best.w < f.x+f.w) nf.push({x:best.x+best.w, y:f.y, w:f.x+f.w-best.x-best.w, h:f.h});
+  }
+  s.free = nf.filter((a,i) => !nf.some((b,j) => i!=j && a.x>=b.x && a.y>=b.y && a.x+a.w<=b.x+b.w && a.y+a.h<=b.y+b.h));
+  s.pl.push(best);
+  return 1;
+}
+
+setEnv('fura', document.querySelectorAll('.tab')[3]);
+</script>
+</body>
+</html>
